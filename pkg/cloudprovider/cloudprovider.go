@@ -323,10 +323,13 @@ func (c *CloudProvider) Get(ctx context.Context, providerID string) (*v1.NodeCla
 		return nil, cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("invalid provider ID format: %s", providerID))
 	}
 
-	// Search all Karpenter pools for the node with this instanceId
+	// Search all Karpenter pools for the node with this instanceId. An API
+	// error says nothing about the instance, so it is returned as one, never
+	// as NodeClaimNotFound: Karpenter skips the drain of a NotReady node whose
+	// instance is reported gone.
 	pools, err := c.ovhClient.ListNodePools(ctx)
 	if err != nil {
-		return nil, cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("listing pools: %w", err))
+		return nil, fmt.Errorf("listing pools: %w", err)
 	}
 
 	for _, pool := range pools {
@@ -335,8 +338,11 @@ func (c *CloudProvider) Get(ctx context.Context, providerID string) (*v1.NodeCla
 		}
 
 		nodes, err := c.ovhClient.ListPoolNodes(ctx, pool.ID)
+		if isNotFoundErr(err) {
+			continue // the pool went after the list
+		}
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("listing the nodes of pool %s: %w", pool.ID, err)
 		}
 
 		for _, node := range nodes {
@@ -363,9 +369,15 @@ func (c *CloudProvider) List(ctx context.Context) ([]*v1.NodeClaim, error) {
 			continue
 		}
 
+		// Karpenter's garbage collection deletes every registered NodeClaim
+		// whose instance List leaves out, so a pool whose nodes can't be read
+		// fails the List rather than drop them.
 		nodes, err := c.ovhClient.ListPoolNodes(ctx, pool.ID)
+		if isNotFoundErr(err) {
+			continue // the pool went after the list
+		}
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("listing the nodes of pool %s: %w", pool.ID, err)
 		}
 
 		for _, node := range nodes {
