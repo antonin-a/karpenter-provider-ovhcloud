@@ -37,7 +37,7 @@ import (
 func TestAllocatableMatchesLiveB38Node(t *testing.T) {
 	// RAM is in GB per the cloud.kube.Flavor schema; disk merged from Nova
 	flavor := ovhclient.Flavor{Name: "b3-8", Category: "b", VCPUs: 2, RAM: 8, Disk: 50}
-	it := buildInstanceType(context.Background(), flavor, "EU-WEST-PAR", nil)
+	it := buildInstanceType(context.Background(), flavor, "EU-WEST-PAR", []string{"eu-west-par-a"}, nil)
 
 	alloc := it.Allocatable()
 

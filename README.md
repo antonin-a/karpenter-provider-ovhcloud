@@ -88,6 +88,7 @@ Karpenter requires OVH API credentials to manage node pools. For security, **alw
 | DELETE | `/cloud/project/{serviceName}/kube/{kubeId}/nodepool/*` | Delete pools |
 | GET | `/cloud/project/{serviceName}/kube/{kubeId}/flavors` | Instance types |
 | GET | `/cloud/project/{serviceName}/capabilities/kube/*` | Capabilities |
+| GET | `/cloud/project/{serviceName}/region/*` | The region's availability zones |
 
 > ⚠️ **Security Best Practice**: Never use project-wide or account-wide API credentials.
 > See [docs/SECURITY.md](docs/SECURITY.md) for detailed instructions on creating restricted credentials.

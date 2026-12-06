@@ -38,7 +38,13 @@ Karpenter OVHcloud is an implementation of the Karpenter project for OVHcloud Ma
    GET    /cloud/project/*/kube/*/nodepool/*/nodes
    GET    /cloud/project/*/kube/*/flavors
    GET    /cloud/project/*/flavor
+   GET    /cloud/project/*/region/*
    ```
+
+   > `GET /cloud/project/*/region/*` gives the region's availability zones,
+   > which instance types are offered in: the zones nodes report. A region
+   > without availability zones has one, `nova`. The provider doesn't start
+   > without it.
 
    > `GET /cloud/project/*/flavor` (Nova flavors) is the only endpoint exposing
    > flavor disk sizes. Without it the provider still works, but instance types
