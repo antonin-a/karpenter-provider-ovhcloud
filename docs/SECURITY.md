@@ -22,6 +22,7 @@ Karpenter needs the following API permissions to function:
 | GET | `/cloud/project/{serviceName}/kube/{kubeId}/nodepool/*/nodes` | Map nodes to NodeClaims |
 | GET | `/cloud/project/{serviceName}/flavor` | Flavor disk sizes (Nova; project-level, cannot be cluster-scoped) |
 | GET | `/cloud/project/{serviceName}/capabilities/kube/*` | Get MKS capabilities (optional) |
+| GET | `/cloud/project/{serviceName}/region/*` | The region's availability zones, which offerings are in (required) |
 
 ## Creating Restricted Credentials
 
@@ -48,6 +49,7 @@ publicCloudProject:apiovh:kube/node/delete
 publicCloudProject:apiovh:flavor/get
 publicCloudProject:apiovh:capabilities/kube/flavors/get
 publicCloudProject:apiovh:capabilities/kube/regions/get
+publicCloudProject:apiovh:region/get
 ```
 
 Note: `credentials.create: true` in the chart does not generate the
@@ -105,6 +107,7 @@ Then add the following rights (replace `{serviceName}` and `{kubeId}` with your 
 | DELETE | `/cloud/project/{serviceName}/kube/{kubeId}/nodepool/*` |
 | GET | `/cloud/project/{serviceName}/kube/{kubeId}/flavors` |
 | GET | `/cloud/project/{serviceName}/capabilities/kube/*` |
+| GET | `/cloud/project/{serviceName}/region/*` |
 
 Click **Create** and save the three credentials displayed:
 - **Application Key** (AK)

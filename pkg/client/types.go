@@ -159,6 +159,13 @@ type KubeFlavorCapability struct {
 	State    string `json:"state"` // "available" or other
 }
 
+// Region is a Public Cloud region, as GET /cloud/project/{serviceName}/region/{regionName} returns it
+type Region struct {
+	Name              string   `json:"name"`
+	Type              string   `json:"type"`              // region, region-3-az or localzone
+	AvailabilityZones []string `json:"availabilityZones"` // none in a region without availability zones
+}
+
 // KubeCluster represents an OVH MKS cluster
 type KubeCluster struct {
 	ID                          string                `json:"id"`

@@ -49,6 +49,13 @@ type fakeMKS struct {
 	// Each pool's nodes, and a pool whose node list answers this status instead.
 	nodes       map[string][]ovhclient.Node
 	nodesAnswer map[string]int
+	// The region as GET /cloud/project/{sn}/region/{region} answers it, or this status instead; the cluster's
+	// flavors; and each pool create's request. A create naming a zone in a region without availability zones answers
+	// 422, as MKS does.
+	region       string
+	regionAnswer int
+	flavors      []ovhclient.KubeFlavorCapability
+	creates      []ovhclient.CreateNodePoolRequest
 }
 
 func (f *fakeMKS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +64,30 @@ func (f *fakeMKS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/auth/time":
 		fmt.Fprint(w, time.Now().Unix())
+	case strings.Contains(r.URL.Path, "/region/") && r.Method == http.MethodGet:
+		if f.regionAnswer != 0 {
+			w.WriteHeader(f.regionAnswer)
+			fmt.Fprint(w, `{"message":"no"}`)
+			return
+		}
+		fmt.Fprint(w, f.region)
+	case strings.HasSuffix(r.URL.Path, "/capabilities/kube/flavors") && r.Method == http.MethodGet:
+		_ = json.NewEncoder(w).Encode(f.flavors)
+	case strings.HasSuffix(r.URL.Path, "/nodepool") && r.Method == http.MethodPost:
+		var req ovhclient.CreateNodePoolRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.creates = append(f.creates, req)
+		if len(req.AvailabilityZones) > 0 && strings.Contains(f.region, `"availabilityZones":[]`) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			fmt.Fprint(w, `{"message":"cluster is not multi-zone compatible"}`)
+			return
+		}
+		pool := ovhclient.NodePool{ID: fmt.Sprintf("pool-%d", len(f.pools)+1), Name: req.Name, FlavorName: req.FlavorName, Status: "INSTALLING"}
+		f.pools[pool.ID] = pool
+		_ = json.NewEncoder(w).Encode(pool)
 	case strings.HasSuffix(r.URL.Path, "/nodepool") && r.Method == http.MethodGet:
 		if f.listFails {
 			w.WriteHeader(http.StatusBadRequest)
@@ -122,6 +153,12 @@ func (f *fakeMKS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newFixture(t *testing.T, pools ...ovhclient.NodePool) (*CloudProvider, *fakeMKS) {
 	t.Helper()
+	return newFixtureIn(t, "US-EAST-VA-1", pools...)
+}
+
+// newFixtureIn is newFixture for a cluster in region.
+func newFixtureIn(t *testing.T, region string, pools ...ovhclient.NodePool) (*CloudProvider, *fakeMKS) {
+	t.Helper()
 	fake := &fakeMKS{pools: map[string]ovhclient.NodePool{}, nodes: map[string][]ovhclient.Node{}, nodesAnswer: map[string]int{}}
 	for _, p := range pools {
 		fake.pools[p.ID] = p
@@ -130,7 +167,7 @@ func newFixture(t *testing.T, pools ...ovhclient.NodePool) (*CloudProvider, *fak
 	t.Cleanup(srv.Close)
 	c, err := ovhclient.NewOVHClient(&ovhclient.Credentials{
 		Endpoint: srv.URL, ApplicationKey: "ak", ApplicationSecret: "as", ConsumerKey: "ck",
-	}, "project", "kube", "US-EAST-VA-1")
+	}, "project", "kube", region)
 	if err != nil {
 		t.Fatal(err)
 	}
