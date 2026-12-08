@@ -34,6 +34,7 @@ GET    /cloud/project/*/kube/*/nodepool
 GET    /cloud/project/*/kube/*/nodepool/*/nodes
 GET    /cloud/project/*/kube/*/flavors
 GET    /cloud/project/*/capabilities/kube/*
+GET    /cloud/project/*/region/*
 ```
 
 ## Demo structure

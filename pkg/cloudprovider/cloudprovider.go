@@ -245,12 +245,33 @@ func (c *CloudProvider) Delete(ctx context.Context, nodeClaim *v1.NodeClaim) err
 	if poolID == "" {
 		// Fall back to resolving the pool by its deterministic name, so claims
 		// that lost their annotation (e.g. created before a crash) still clean up
-		if pool := c.findPoolByName(ctx, c.poolNameForClaim(nodeClaim)); pool != nil {
-			poolID = pool.ID
-		} else {
+		pool, err := c.findPoolByName(ctx, c.poolNameForClaim(nodeClaim))
+		if err != nil {
+			RecordNodeDeletion("delete_error")
+			return fmt.Errorf("finding the pool for claim %s: %w", nodeClaim.Name, err)
+		}
+		if pool == nil {
 			RecordNodeDeletion("no_pool_id")
 			return cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("no pool found for claim %s", nodeClaim.Name))
 		}
+		poolID = pool.ID
+	}
+
+	// The claim is gone only once its pool is. MKS accepts a pool DELETE at
+	// once, but the pool's instance runs, and bills, until the pool leaves
+	// DELETING, which can take most of an hour. Karpenter calls Delete again
+	// until it returns NodeClaimNotFound, so return nil until then.
+	pool, err := c.ovhClient.GetNodePool(ctx, poolID)
+	if err != nil {
+		if isNotFoundErr(err) {
+			return cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("pool %s is gone: %w", poolID, err))
+		}
+		RecordNodeDeletion("delete_error")
+		return fmt.Errorf("getting pool %s: %w", poolID, err)
+	}
+	if pool.Status == "DELETING" {
+		logger.V(1).Info("Waiting for the node pool to be deleted", "poolID", poolID, "nodeClaim", nodeClaim.Name)
+		return nil
 	}
 
 	logger.Info("Deleting node pool for claim", "poolID", poolID, "nodeClaim", nodeClaim.Name)
@@ -270,21 +291,23 @@ func (c *CloudProvider) Delete(ctx context.Context, nodeClaim *v1.NodeClaim) err
 	RecordNodeDeletion("success")
 	RecordNodeDeletionDuration(duration)
 
-	return cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("instance terminated"))
+	// Deletion triggered; the next call reports the claim gone once the pool is.
+	return nil
 }
 
-// findPoolByName returns the Karpenter-managed pool with the given name, or nil
-func (c *CloudProvider) findPoolByName(ctx context.Context, name string) *ovhclient.NodePool {
+// findPoolByName returns the Karpenter-managed pool with the given name, nil if
+// there is none, or the error that kept the pools from being listed
+func (c *CloudProvider) findPoolByName(ctx context.Context, name string) (*ovhclient.NodePool, error) {
 	pools, err := c.ovhClient.ListNodePools(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for i := range pools {
 		if pools[i].Name == name {
-			return &pools[i]
+			return &pools[i], nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // isNotFoundErr reports whether an OVH API error is a 404
@@ -300,10 +323,13 @@ func (c *CloudProvider) Get(ctx context.Context, providerID string) (*v1.NodeCla
 		return nil, cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("invalid provider ID format: %s", providerID))
 	}
 
-	// Search all Karpenter pools for the node with this instanceId
+	// Search all Karpenter pools for the node with this instanceId. An API
+	// error says nothing about the instance, so it is returned as one, never
+	// as NodeClaimNotFound: Karpenter skips the drain of a NotReady node whose
+	// instance is reported gone.
 	pools, err := c.ovhClient.ListNodePools(ctx)
 	if err != nil {
-		return nil, cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("listing pools: %w", err))
+		return nil, fmt.Errorf("listing pools: %w", err)
 	}
 
 	for _, pool := range pools {
@@ -312,8 +338,11 @@ func (c *CloudProvider) Get(ctx context.Context, providerID string) (*v1.NodeCla
 		}
 
 		nodes, err := c.ovhClient.ListPoolNodes(ctx, pool.ID)
+		if isNotFoundErr(err) {
+			continue // the pool went after the list
+		}
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("listing the nodes of pool %s: %w", pool.ID, err)
 		}
 
 		for _, node := range nodes {
@@ -340,9 +369,15 @@ func (c *CloudProvider) List(ctx context.Context) ([]*v1.NodeClaim, error) {
 			continue
 		}
 
+		// Karpenter's garbage collection deletes every registered NodeClaim
+		// whose instance List leaves out, so a pool whose nodes can't be read
+		// fails the List rather than drop them.
 		nodes, err := c.ovhClient.ListPoolNodes(ctx, pool.ID)
+		if isNotFoundErr(err) {
+			continue // the pool went after the list
+		}
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("listing the nodes of pool %s: %w", pool.ID, err)
 		}
 
 		for _, node := range nodes {
@@ -530,10 +565,16 @@ func (c *CloudProvider) selectZone(nodeClaim *v1.NodeClaim) string {
 			return req.Values[0]
 		}
 	}
-	// Default to zone "a" of the configured region
-	// OVHcloud availability zones follow the pattern: {region}-a, {region}-b, {region}-c
-	region := c.ovhClient.GetRegion()
-	return strings.ToLower(region) + "-a"
+	return c.defaultZone()
+}
+
+// defaultZone is the zone of a node whose zone nothing names: the first the
+// region's nodes come up in (OVHClient.LoadZones), as the node will report it.
+func (c *CloudProvider) defaultZone() string {
+	if zones := c.ovhClient.Zones(); len(zones) > 0 {
+		return zones[0]
+	}
+	return ""
 }
 
 // createPoolForClaim creates the dedicated single-node pool backing a NodeClaim.
@@ -544,7 +585,7 @@ func (c *CloudProvider) createPoolForClaim(ctx context.Context, poolName, flavor
 	defer c.mu.Unlock()
 
 	// Idempotency: reuse a leftover pool from an interrupted Create
-	if pool := c.findPoolByName(ctx, poolName); pool != nil {
+	if pool, err := c.findPoolByName(ctx, poolName); err == nil && pool != nil {
 		return pool, nil
 	}
 
@@ -562,7 +603,9 @@ func (c *CloudProvider) createPoolForClaim(ctx context.Context, poolName, flavor
 		MonthlyBilled: monthly,
 		AntiAffinity:  nodeClass.Spec.AntiAffinity,
 	}
-	if zone != "" {
+	// A cluster in a region without availability zones refuses a pool that
+	// names one, its own included.
+	if zone != "" && zone != ovhclient.SingleZone {
 		req.AvailabilityZones = []string{zone}
 	}
 
@@ -693,9 +736,7 @@ func (c *CloudProvider) nodeToNodeClaim(node *ovhclient.Node, poolID string) (*v
 	// e.g., karpenter-b3-8-eu-west-par-a -> eu-west-par-a
 	zone := c.extractZoneFromPoolName(poolID)
 	if zone == "" {
-		// Fallback to default zone
-		region := c.ovhClient.GetRegion()
-		zone = strings.ToLower(region) + "-a"
+		zone = c.defaultZone()
 	}
 
 	return &v1.NodeClaim{
@@ -753,6 +794,14 @@ func ConstructInstanceTypesWithPricing(ctx context.Context, ovhClient *ovhclient
 	logger := log.FromContext(ctx)
 	region := ovhClient.GetRegion()
 
+	// Offerings are in the zones nodes report: Karpenter prices a node by its
+	// labels against them, and repacks none it can't price.
+	zones, err := ovhClient.LoadZones(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading the zones of region %s: %w", region, err)
+	}
+	logger.Info("Retrieved the region's zones", "region", region, "zones", zones)
+
 	// Neither Kubernetes flavor endpoint (capabilities or cluster) exposes disk
 	// sizes: only the Nova endpoint /cloud/project/{sn}/flavor does. Without it,
 	// instance types advertise no ephemeral storage and pods requesting
@@ -773,7 +822,7 @@ func ConstructInstanceTypesWithPricing(ctx context.Context, ovhClient *ovhclient
 	capFlavors, err := ovhClient.ListKubeFlavors(ctx, region)
 	if err == nil && len(capFlavors) > 0 {
 		logger.Info("Retrieved flavors from OVH Capabilities API", "region", region, "count", len(capFlavors))
-		return buildInstanceTypesFromCapabilities(ctx, capFlavors, region, pricingClient, diskByName)
+		return buildInstanceTypesFromCapabilities(ctx, capFlavors, region, zones, pricingClient, diskByName)
 	}
 
 	// Fallback to cluster-specific endpoint
@@ -786,11 +835,11 @@ func ConstructInstanceTypesWithPricing(ctx context.Context, ovhClient *ovhclient
 
 	logger.Info("Retrieved flavors from cluster API", "count", len(flavors))
 
-	return buildInstanceTypesFromClusterFlavors(ctx, flavors, region, pricingClient, diskByName)
+	return buildInstanceTypesFromClusterFlavors(ctx, flavors, region, zones, pricingClient, diskByName)
 }
 
 // buildInstanceTypesFromCapabilities builds instance types from capabilities API response
-func buildInstanceTypesFromCapabilities(ctx context.Context, capFlavors []ovhclient.KubeFlavorCapability, region string, pricingClient *ovhclient.PricingClient, diskByName map[string]int) ([]*cloudprovider.InstanceType, error) {
+func buildInstanceTypesFromCapabilities(ctx context.Context, capFlavors []ovhclient.KubeFlavorCapability, region string, zones []string, pricingClient *ovhclient.PricingClient, diskByName map[string]int) ([]*cloudprovider.InstanceType, error) {
 	var instanceTypes []*cloudprovider.InstanceType
 
 	for _, capFlavor := range capFlavors {
@@ -813,14 +862,14 @@ func buildInstanceTypesFromCapabilities(ctx context.Context, capFlavors []ovhcli
 			State:     capFlavor.State,
 		}
 
-		instanceTypes = append(instanceTypes, buildInstanceType(ctx, flavor, region, pricingClient))
+		instanceTypes = append(instanceTypes, buildInstanceType(ctx, flavor, region, zones, pricingClient))
 	}
 
 	return instanceTypes, nil
 }
 
 // buildInstanceTypesFromClusterFlavors builds instance types from cluster-specific flavors endpoint
-func buildInstanceTypesFromClusterFlavors(ctx context.Context, flavors []ovhclient.Flavor, region string, pricingClient *ovhclient.PricingClient, diskByName map[string]int) ([]*cloudprovider.InstanceType, error) {
+func buildInstanceTypesFromClusterFlavors(ctx context.Context, flavors []ovhclient.Flavor, region string, zones []string, pricingClient *ovhclient.PricingClient, diskByName map[string]int) ([]*cloudprovider.InstanceType, error) {
 	var instanceTypes []*cloudprovider.InstanceType
 
 	for _, flavor := range flavors {
@@ -834,7 +883,7 @@ func buildInstanceTypesFromClusterFlavors(ctx context.Context, flavors []ovhclie
 		if flavor.Disk == 0 {
 			flavor.Disk = diskByName[flavor.Name]
 		}
-		instanceTypes = append(instanceTypes, buildInstanceType(ctx, flavor, region, pricingClient))
+		instanceTypes = append(instanceTypes, buildInstanceType(ctx, flavor, region, zones, pricingClient))
 	}
 
 	return instanceTypes, nil
@@ -844,7 +893,7 @@ func buildInstanceTypesFromClusterFlavors(ctx context.Context, flavors []ovhclie
 // Per the official schema (cloud.kube.Flavor), RAM is in GB on BOTH the
 // capabilities and cluster flavor endpoints. Disk comes from the Nova endpoint
 // (merged upstream into flavor.Disk); 0 means unknown.
-func buildInstanceType(ctx context.Context, flavor ovhclient.Flavor, region string, pricingClient *ovhclient.PricingClient) *cloudprovider.InstanceType {
+func buildInstanceType(ctx context.Context, flavor ovhclient.Flavor, region string, zones []string, pricingClient *ovhclient.PricingClient) *cloudprovider.InstanceType {
 	// Build requirements including GPU if present
 	requirements := scheduling.NewRequirements(
 		scheduling.NewRequirement(corev1.LabelInstanceTypeStable, corev1.NodeSelectorOpIn, flavor.Name),
@@ -873,7 +922,7 @@ func buildInstanceType(ctx context.Context, flavor ovhclient.Flavor, region stri
 		Name:         flavor.Name,
 		Requirements: requirements,
 		Capacity:     capacity,
-		Offerings:    buildOfferingsWithPricing(ctx, flavor, region, pricingClient),
+		Offerings:    buildOfferingsWithPricing(ctx, flavor, region, zones, pricingClient),
 		Overhead:     mksOverhead(flavor.VCPUs, flavor.Disk),
 	}
 }
@@ -932,16 +981,9 @@ func estimatePrice(flavor ovhclient.Flavor) float64 {
 	return cpuPrice + ramPrice
 }
 
-// buildOfferingsWithPricing creates offerings for a flavor with real or estimated pricing
-func buildOfferingsWithPricing(ctx context.Context, flavor ovhclient.Flavor, region string, pricingClient *ovhclient.PricingClient) cloudprovider.Offerings {
-	// OVHcloud availability zones follow the pattern: {region}-a, {region}-b, {region}-c
-	regionLower := strings.ToLower(region)
-	zones := []string{
-		regionLower + "-a",
-		regionLower + "-b",
-		regionLower + "-c",
-	}
-
+// buildOfferingsWithPricing creates offerings for a flavor with real or estimated pricing, one in each zone
+// nodes come up in (OVHClient.LoadZones)
+func buildOfferingsWithPricing(ctx context.Context, flavor ovhclient.Flavor, region string, zones []string, pricingClient *ovhclient.PricingClient) cloudprovider.Offerings {
 	var offerings cloudprovider.Offerings
 	for _, zone := range zones {
 		// Get price from pricing client or use estimation

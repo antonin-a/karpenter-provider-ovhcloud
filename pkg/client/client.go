@@ -143,8 +143,13 @@ type OVHClient struct {
 	serviceName string
 	kubeID      string
 	region      string
+	zones       []string
 	retryConfig RetryConfig
 }
+
+// SingleZone is the zone a node reports in a region without availability zones: OpenStack's default, which
+// OVHcloud's cloud controller puts in the node's topology.kubernetes.io/zone label (US-EAST-VA-1, 2026-12).
+const SingleZone = "nova"
 
 // NewOVHClient creates a new OVH API client
 func NewOVHClient(creds *Credentials, serviceName, kubeID, region string) (*OVHClient, error) {
@@ -336,6 +341,34 @@ func (c *OVHClient) GetCluster(ctx context.Context) (*KubeCluster, error) {
 		}
 		return &cluster, nil
 	})
+}
+
+// LoadZones reads the zones the region's nodes come up in, as their topology.kubernetes.io/zone label names them:
+// a 3-AZ region's availability zones, or SingleZone in a region without any. Zones returns them afterwards.
+// It requires the token permission GET /cloud/project/*/region/* (publicCloudProject:apiovh:region/get).
+func (c *OVHClient) LoadZones(ctx context.Context) ([]string, error) {
+	path := fmt.Sprintf("/cloud/project/%s/region/%s", c.serviceName, c.region)
+	region, err := retryableAPICall(ctx, c.retryConfig, "GetRegion", func() (*Region, error) {
+		var region Region
+		if err := c.client.GetWithContext(ctx, path, &region); err != nil {
+			return nil, fmt.Errorf("getting region %s: %w", c.region, err)
+		}
+		return &region, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	zones := region.AvailabilityZones
+	if len(zones) == 0 {
+		zones = []string{SingleZone}
+	}
+	c.zones = zones
+	return zones, nil
+}
+
+// Zones returns the zones LoadZones read, or none before it has.
+func (c *OVHClient) Zones() []string {
+	return c.zones
 }
 
 // SetRegion updates the region (useful after auto-detection)
