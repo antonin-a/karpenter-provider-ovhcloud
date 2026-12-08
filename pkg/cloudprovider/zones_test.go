@@ -66,7 +66,7 @@ func offeringZones(it *cloudprovider.InstanceType) []string {
 func TestAnUnderusedNodeInASingleZoneRegionHasAPrice(t *testing.T) {
 	// Karpenter prices a consolidation candidate by its node's labels against its instance type's offerings, and
 	// abandons the round when none matches (getCandidatePrices, karpenter v1.8.2 disruption/consolidation.go). With
-	// offerings in made-up zones, no underused node was ever repacked (ng1, 2026-12-06).
+	// offerings in made-up zones, no underused node was ever repacked (US-EAST-VA-1, 2026-12-06).
 	c, fake := newFixture(t)
 	fake.region = singleZoneRegion
 	fake.flavors = []ovhclient.KubeFlavorCapability{b38}
@@ -123,7 +123,7 @@ func TestInstanceTypesAreNotBuiltWithoutTheRegionsZones(t *testing.T) {
 }
 
 func TestALaunchInASingleZoneRegionIsInTheZoneItsNodeReports(t *testing.T) {
-	// A NodeClaim names no zone when its instance type's requirements name none, as on ng1: the provider picks one.
+	// A NodeClaim names no zone when its instance type's requirements name none: the provider picks one.
 	// It must be the zone the node will report, and MKS must not be asked for it: a cluster in a region without
 	// availability zones refuses a pool that names one (422, "not multi-zone compatible").
 	c, fake := newFixture(t)
