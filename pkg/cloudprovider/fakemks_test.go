@@ -46,6 +46,7 @@ type fakeMKS struct {
 	// getFails: a pool GET fails; deleteAnswers: a pool DELETE answers this status instead.
 	getFails      bool
 	deleteAnswers int
+	deleteMessage string // the message of a refused DELETE
 	// Each pool's nodes, and a pool whose node list answers this status instead.
 	nodes       map[string][]ovhclient.Node
 	nodesAnswer map[string]int
@@ -139,7 +140,11 @@ func (f *fakeMKS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.deletes++
 			if f.deleteAnswers != 0 {
 				w.WriteHeader(f.deleteAnswers)
-				fmt.Fprint(w, `{"message":"no"}`)
+				msg := f.deleteMessage
+				if msg == "" {
+					msg = "no"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
 				return
 			}
 			pool.Status = "DELETING"

@@ -56,6 +56,47 @@ func TestDeleteSendsNoSecondDeleteWhileThePoolIsDeleting(t *testing.T) {
 	}
 }
 
+// MKS can refuse to delete a pool that is still installing (400
+// IntegrityError). Delete returns nil, so Karpenter calls it again and the
+// DELETE is retried, instead of failing into error backoff.
+func TestDeleteRetriesWhenMKSRefusesAnInstallingPool(t *testing.T) {
+	cp, fake := newFixture(t, ovhclient.NodePool{ID: "p1", Name: "karpenter-a", Status: "INSTALLING"})
+	fake.deleteAnswers = http.StatusBadRequest
+	fake.deleteMessage = "[IntegrityError] Cannot delete NodePool: NodePool status is INSTALLING"
+
+	err := cp.Delete(context.Background(), claim("a", "p1"))
+
+	if err != nil {
+		t.Fatalf("Delete = %v, want nil while MKS refuses to delete the installing pool", err)
+	}
+	if fake.deletes != 1 {
+		t.Fatalf("DELETE sent %d times, want 1", fake.deletes)
+	}
+}
+
+// MKS doesn't always refuse: a pool stuck INSTALLING with a node in ERROR
+// takes the DELETE (seen on EU-WEST-PAR, 2026-12-16). Waiting on the status
+// would leave it, and its node, forever.
+func TestDeleteSendsTheDeleteForAnInstallingPool(t *testing.T) {
+	cp, fake := newFixture(t, ovhclient.NodePool{ID: "p1", Name: "karpenter-a", Status: "INSTALLING"})
+
+	if err := cp.Delete(context.Background(), claim("a", "p1")); err != nil {
+		t.Fatalf("Delete = %v, want nil", err)
+	}
+	if fake.deletes != 1 {
+		t.Fatalf("DELETE sent %d times, want 1", fake.deletes)
+	}
+}
+
+func TestDeleteFailsWhenAnotherBadRequestRefusesTheDelete(t *testing.T) {
+	cp, fake := newFixture(t, ovhclient.NodePool{ID: "p1", Name: "karpenter-a", Status: "READY"})
+	fake.deleteAnswers = http.StatusBadRequest
+
+	if err := cp.Delete(context.Background(), claim("a", "p1")); err == nil {
+		t.Fatal("Delete = nil, want the refusal as an error")
+	}
+}
+
 func TestDeleteReportsTheClaimGoneOnceThePoolIs(t *testing.T) {
 	cp, fake := newFixture(t)
 

@@ -18,9 +18,11 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
+	"net/http"
 	"strings"
 	"time"
 
@@ -398,4 +400,14 @@ func (c *OVHClient) DeleteNode(ctx context.Context, nodeID string) error {
 		}
 		return nil
 	})
+}
+
+// IsInstallingRefusal reports whether err is MKS refusing to delete a pool
+// because it is still installing (400 IntegrityError, "Cannot delete NodePool:
+// NodePool status is INSTALLING"). MKS doesn't always refuse: a pool stuck
+// INSTALLING with a node in ERROR takes the DELETE. So callers send it and
+// retry on this refusal, rather than wait on the INSTALLING status.
+func IsInstallingRefusal(err error) bool {
+	var apiErr *ovh.APIError
+	return errors.As(err, &apiErr) && apiErr.Code == http.StatusBadRequest && strings.Contains(apiErr.Message, "INSTALLING")
 }

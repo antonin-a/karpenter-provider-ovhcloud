@@ -277,6 +277,13 @@ func (c *CloudProvider) Delete(ctx context.Context, nodeClaim *v1.NodeClaim) err
 			RecordNodeDeletion("pool_not_found")
 			return cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("pool already deleted: %w", err))
 		}
+		// MKS can refuse to delete a pool that is still installing. Karpenter
+		// calls Delete again every 5 s while it returns nil, so the DELETE is
+		// sent again until MKS takes it, instead of failing into error backoff.
+		if ovhclient.IsInstallingRefusal(err) {
+			logger.V(1).Info("The node pool is still installing; deleting it again shortly", "poolID", poolID, "nodeClaim", nodeClaim.Name)
+			return nil
+		}
 		RecordNodeDeletion("delete_error")
 		RecordPoolOperation("delete", "error")
 		return fmt.Errorf("deleting pool: %w", err)

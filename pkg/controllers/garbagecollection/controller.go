@@ -106,6 +106,11 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 		}
 		logger.Info("Deleting orphan pool", "pool", pool.Name, "poolID", pool.ID, "status", pool.Status, "currentNodes", pool.CurrentNodes)
 		if err := c.ovhClient.DeleteNodePool(ctx, pool.ID); err != nil {
+			// A pool still installing can be refused: the next pass retries it
+			if ovhclient.IsInstallingRefusal(err) {
+				logger.V(1).Info("Orphan pool still installing; retrying next pass", "pool", pool.Name)
+				continue
+			}
 			logger.Error(err, "failed deleting orphan pool", "pool", pool.Name)
 		}
 	}
