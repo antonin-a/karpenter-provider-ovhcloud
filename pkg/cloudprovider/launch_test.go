@@ -17,7 +17,10 @@ limitations under the License.
 package ovhcloud
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 
@@ -50,5 +53,32 @@ func TestLaunchedNode(t *testing.T) {
 		if done && !tc.wantNode && err == nil {
 			t.Errorf("%s: done without a node and without an error", tc.status)
 		}
+	}
+}
+
+// MKS can report a pool READY with no node when it gets no instance (GPU flavors out of stock; b3-8 on EU-WEST-PAR,
+// 2026-12-16). The node never comes: the launch fails as insufficient capacity instead of waiting 10 minutes, during
+// which Karpenter holds back consolidation.
+func TestALaunchWhosePoolIsReadyWithNoNodeFailsAsInsufficientCapacity(t *testing.T) {
+	cp, _ := newFixture(t, ovhclient.NodePool{ID: "p1", Name: "karpenter-a", Status: "READY"})
+	cp.launchPoll = time.Millisecond
+
+	node, err := cp.waitForNewNode(context.Background(), "p1", map[string]bool{})
+
+	if node != nil || !cloudprovider.IsInsufficientCapacityError(err) {
+		t.Fatalf("waitForNewNode = %v, %v; want an insufficient capacity error", node, err)
+	}
+}
+
+func TestALaunchWaitsWhileItsPoolInstalls(t *testing.T) {
+	cp, _ := newFixture(t, ovhclient.NodePool{ID: "p1", Name: "karpenter-a", Status: "INSTALLING"})
+	cp.launchPoll = time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := cp.waitForNewNode(ctx, "p1", map[string]bool{})
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waitForNewNode = %v, want it still waiting when the context ends", err)
 	}
 }
