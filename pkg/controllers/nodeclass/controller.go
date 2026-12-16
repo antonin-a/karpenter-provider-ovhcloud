@@ -90,6 +90,13 @@ func (c *Controller) validateNodeClass(nodeClass *v1alpha1.OVHNodeClass) error {
 	if nodeClass.Spec.Region == "" {
 		return fmt.Errorf("region is required")
 	}
+	// Karpenter replaces and consolidates nodes at any time, while a monthly
+	// node is billed for the whole month from the day it starts: a node
+	// consolidated after an hour would cost a month. Monthly billing only
+	// exists on gen2 flavors anyway; gen3+ is discounted through Savings Plans.
+	if nodeClass.Spec.MonthlyBilled {
+		return fmt.Errorf("monthlyBilled is not supported: Karpenter can remove a node at any time, and a monthly node is billed for the whole month; use hourly billing (Savings Plans discount gen3+ flavors)")
+	}
 	return nil
 }
 
