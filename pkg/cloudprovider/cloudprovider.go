@@ -245,12 +245,33 @@ func (c *CloudProvider) Delete(ctx context.Context, nodeClaim *v1.NodeClaim) err
 	if poolID == "" {
 		// Fall back to resolving the pool by its deterministic name, so claims
 		// that lost their annotation (e.g. created before a crash) still clean up
-		if pool := c.findPoolByName(ctx, c.poolNameForClaim(nodeClaim)); pool != nil {
-			poolID = pool.ID
-		} else {
+		pool, err := c.findPoolByName(ctx, c.poolNameForClaim(nodeClaim))
+		if err != nil {
+			RecordNodeDeletion("delete_error")
+			return fmt.Errorf("finding the pool for claim %s: %w", nodeClaim.Name, err)
+		}
+		if pool == nil {
 			RecordNodeDeletion("no_pool_id")
 			return cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("no pool found for claim %s", nodeClaim.Name))
 		}
+		poolID = pool.ID
+	}
+
+	// The claim is gone only once its pool is. MKS accepts a pool DELETE at
+	// once, but the pool's instance runs, and bills, until the pool leaves
+	// DELETING, which can take most of an hour. Karpenter calls Delete again
+	// until it returns NodeClaimNotFound, so return nil until then.
+	pool, err := c.ovhClient.GetNodePool(ctx, poolID)
+	if err != nil {
+		if isNotFoundErr(err) {
+			return cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("pool %s is gone: %w", poolID, err))
+		}
+		RecordNodeDeletion("delete_error")
+		return fmt.Errorf("getting pool %s: %w", poolID, err)
+	}
+	if pool.Status == "DELETING" {
+		logger.V(1).Info("Waiting for the node pool to be deleted", "poolID", poolID, "nodeClaim", nodeClaim.Name)
+		return nil
 	}
 
 	logger.Info("Deleting node pool for claim", "poolID", poolID, "nodeClaim", nodeClaim.Name)
@@ -270,21 +291,23 @@ func (c *CloudProvider) Delete(ctx context.Context, nodeClaim *v1.NodeClaim) err
 	RecordNodeDeletion("success")
 	RecordNodeDeletionDuration(duration)
 
-	return cloudprovider.NewNodeClaimNotFoundError(fmt.Errorf("instance terminated"))
+	// Deletion triggered; the next call reports the claim gone once the pool is.
+	return nil
 }
 
-// findPoolByName returns the Karpenter-managed pool with the given name, or nil
-func (c *CloudProvider) findPoolByName(ctx context.Context, name string) *ovhclient.NodePool {
+// findPoolByName returns the Karpenter-managed pool with the given name, nil if
+// there is none, or the error that kept the pools from being listed
+func (c *CloudProvider) findPoolByName(ctx context.Context, name string) (*ovhclient.NodePool, error) {
 	pools, err := c.ovhClient.ListNodePools(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for i := range pools {
 		if pools[i].Name == name {
-			return &pools[i]
+			return &pools[i], nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // isNotFoundErr reports whether an OVH API error is a 404
@@ -544,7 +567,7 @@ func (c *CloudProvider) createPoolForClaim(ctx context.Context, poolName, flavor
 	defer c.mu.Unlock()
 
 	// Idempotency: reuse a leftover pool from an interrupted Create
-	if pool := c.findPoolByName(ctx, poolName); pool != nil {
+	if pool, err := c.findPoolByName(ctx, poolName); err == nil && pool != nil {
 		return pool, nil
 	}
 
