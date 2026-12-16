@@ -51,8 +51,6 @@ GET    /cloud/project/*/region/*
 | `07-large-workload.yaml` | Flavors | Large workload |
 | `08-nodepool-multizone.yaml` | Multi-zone | HA NodePool |
 | `09-zone-spread.yaml` | Multi-zone | Zone-spread deployment |
-| `10-ovhnodeclass-monthly.yaml` | Advanced | Monthly billing |
-| `11-nodepool-monthly.yaml` | Advanced | Monthly billing NodePool |
 | `12-ovhnodeclass-antiaffinity.yaml` | Advanced | Anti-affinity |
 | `99-cleanup.sh` | Cleanup | Full cleanup |
 
@@ -163,10 +161,6 @@ kubectl logs -n karpenter -l app.kubernetes.io/name=karpenter-ovhcloud | grep -i
 ### 7. Advanced features
 
 ```bash
-# Monthly billing (~50% savings, gen2 instances only: b2, c2, d2, r2)
-envsubst < 10-ovhnodeclass-monthly.yaml | kubectl apply -f -
-kubectl apply -f 11-nodepool-monthly.yaml
-
 # Anti-affinity (spread across hypervisors, max 5 nodes/pool)
 envsubst < 12-ovhnodeclass-antiaffinity.yaml | kubectl apply -f -
 

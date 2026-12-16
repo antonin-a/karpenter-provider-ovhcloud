@@ -41,7 +41,7 @@ echo "  -> Karpenter nodes removed"
 # Step 4: Delete OVHNodeClasses
 echo ""
 echo "Step 4/6: Deleting OVHNodeClasses..."
-kubectl delete ovhnodeclass default monthly-billing high-availability --ignore-not-found --timeout=60s 2>/dev/null || true
+kubectl delete ovhnodeclass default high-availability --ignore-not-found --timeout=60s 2>/dev/null || true
 echo "  -> OVHNodeClasses deleted"
 
 # Step 5: Uninstall Helm release
