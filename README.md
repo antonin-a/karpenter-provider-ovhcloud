@@ -107,6 +107,8 @@ kubectl apply -f https://raw.githubusercontent.com/kubernetes-sigs/karpenter/mai
 
 > **Note**: CRDs are persistent and survive control plane upgrades. You only need to install them once per cluster.
 
+> **Upgrading to 0.4.0**: add the token permission `GET /cloud/project/*/region/*` first, or the controller exits at startup. See [Upgrading to 0.4.0](docs/USER_GUIDE.md#upgrading-to-040).
+
 ### 2. Create OVH API Credentials
 
 Follow the [Security Guide](docs/SECURITY.md) to create restricted API credentials.

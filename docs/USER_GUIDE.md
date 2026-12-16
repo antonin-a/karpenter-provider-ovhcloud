@@ -148,6 +148,17 @@ helm install karpenter ./charts \
 
 ---
 
+### Upgrading to 0.4.0
+
+Before upgrading, add two things:
+
+1. **The token permission `GET /cloud/project/*/region/*`** (`publicCloudProject:apiovh:region/get`). The provider reads the region's availability zones at startup; without this permission it exits and the pod crash-loops.
+2. **`kubeId` on a Free plan cluster**, if not already set: Free nodes don't carry the annotation the provider auto-detects it from.
+
+Also check that no OVHNodeClass sets `monthlyBilled: true`: such a NodeClass is no longer Ready, and its NodePools launch nothing.
+
+Behavior changes: a zone topology spread no longer needs the zones in the NodePool; `Delete` reports a NodeClaim gone only once its pool is (a pool stuck in DELETING keeps its NodeClaim); a node MKS reports out of stock or over quota fails the launch at once, so Karpenter tries another offering.
+
 ## Configuration
 
 ### OVHNodeClass
