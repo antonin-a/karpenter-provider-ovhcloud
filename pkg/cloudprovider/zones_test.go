@@ -200,3 +200,30 @@ func TestListLabelsANodeInASingleZoneRegionWithTheZoneItReports(t *testing.T) {
 		t.Fatalf("List = %v, want one NodeClaim in zone %q", ncs, singleZoneNodeZone)
 	}
 }
+
+func TestInstanceTypesRequireTheZonesTheyAreOfferedIn(t *testing.T) {
+	// Karpenter builds a topology spread's zone domains from instance-type and NodePool requirements only (karpenter
+	// v1.8.2 buildDomainGroups). Without zones here, a zone spread stays pending unless the NodePool lists them.
+	for _, tc := range []struct {
+		region, answer string
+		want           []string
+	}{
+		{"EU-WEST-PAR", threeAZRegion, []string{"eu-west-par-a", "eu-west-par-b", "eu-west-par-c"}},
+		{"US-EAST-VA-1", singleZoneRegion, []string{singleZoneNodeZone}},
+	} {
+		c, fake := newFixtureIn(t, tc.region)
+		fake.region = tc.answer
+		fake.flavors = []ovhclient.KubeFlavorCapability{b38}
+
+		its, err := ConstructInstanceTypes(context.Background(), c.ovhClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := instanceType(t, its, "b3-8").Requirements.Get(corev1.LabelTopologyZone).Values()
+		sort.Strings(got)
+		if !equal(got, tc.want) {
+			t.Errorf("%s: b3-8 requires zones %v, want %v", tc.region, got, tc.want)
+		}
+	}
+}

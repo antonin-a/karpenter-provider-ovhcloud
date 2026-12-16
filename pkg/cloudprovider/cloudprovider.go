@@ -874,6 +874,13 @@ func buildInstanceType(ctx context.Context, flavor ovhclient.Flavor, region stri
 		scheduling.NewRequirement(v1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, v1.CapacityTypeOnDemand),
 		scheduling.NewRequirement(v1alpha1.LabelInstanceCategory, corev1.NodeSelectorOpIn, flavor.Category),
 	)
+	// The zones it is offered in. Karpenter builds a topology spread's zone
+	// domains from instance-type and NodePool requirements only (karpenter
+	// v1.8.2 buildDomainGroups): without this, a zone spread is unsatisfiable
+	// unless the NodePool lists the zones itself.
+	if len(zones) > 0 {
+		requirements.Add(scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, zones...))
+	}
 
 	// RAM is in GB on all kube flavor endpoints (cloud.kube.Flavor schema)
 	ramMiB := int64(flavor.RAM) * 1024
