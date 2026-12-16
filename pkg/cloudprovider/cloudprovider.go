@@ -56,6 +56,9 @@ type CloudProvider struct {
 	// Mutex for pool operations
 	mu sync.RWMutex
 
+	// launchPoll is how often a launch reads its pool's node (10 s if zero)
+	launchPoll time.Duration
+
 	// Lazily-built map of OpenStack flavor UUID -> friendly flavor name.
 	// Some MKS versions report a node's flavor as its OpenStack UUID instead
 	// of the friendly name (field report by @geertvandeweyer, PR #1); NodeClaim
@@ -697,11 +700,19 @@ func (c *CloudProvider) createPoolForClaim(ctx context.Context, poolName, flavor
 // the Kubernetes node is up, is Karpenter's to wait for (its registration
 // timeout). A node MKS reports out of stock or over quota fails at once, as
 // insufficient capacity, so Karpenter tries another offering instead of
-// waiting out the timeout.
+// waiting out the timeout. So does a pool MKS reports READY with no node:
+// MKS does that when it gets no instance (seen for GPU flavors out of stock,
+// and for b3-8 on EU-WEST-PAR), and the node never comes.
 func (c *CloudProvider) waitForNewNode(ctx context.Context, poolID string, existingNodeIDs map[string]bool) (*ovhclient.Node, error) {
 	timeout := time.After(10 * time.Minute)
-	ticker := time.NewTicker(10 * time.Second)
+	poll := c.launchPoll
+	if poll == 0 {
+		poll = 10 * time.Second
+	}
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
+	// Polls in a row that found the pool READY with no node
+	readyEmpty := 0
 
 	for {
 		select {
@@ -714,6 +725,18 @@ func (c *CloudProvider) waitForNewNode(ctx context.Context, poolID string, exist
 			if err != nil {
 				continue
 			}
+			if len(nodes) == 0 {
+				if pool, err := c.ovhClient.GetNodePool(ctx, poolID); err == nil && pool.Status == "READY" {
+					readyEmpty++
+				} else {
+					readyEmpty = 0
+				}
+				if readyEmpty >= readyEmptyPolls {
+					return nil, cloudprovider.NewInsufficientCapacityError(fmt.Errorf("pool %s is READY with no node: MKS got no instance for it", poolID))
+				}
+				continue
+			}
+			readyEmpty = 0
 			for _, node := range nodes {
 				// Only a node created for this NodeClaim, not one already there
 				if existingNodeIDs[node.ID] {
@@ -726,6 +749,11 @@ func (c *CloudProvider) waitForNewNode(ctx context.Context, poolID string, exist
 		}
 	}
 }
+
+// readyEmptyPolls is how many polls in a row must find a launch's pool READY
+// with no node before the launch fails: a margin for a node list that lags
+// the pool's status.
+const readyEmptyPolls = 3
 
 // launchedNode reads one poll of a new node: the node once it has an
 // instance, an error once MKS reports it can't get one, or not done yet.

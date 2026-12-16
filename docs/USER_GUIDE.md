@@ -157,7 +157,7 @@ Before upgrading, add two things:
 
 Also check that no OVHNodeClass sets `monthlyBilled: true`: such a NodeClass is no longer Ready, and its NodePools launch nothing.
 
-Behavior changes: a zone topology spread no longer needs the zones in the NodePool; `Delete` reports a NodeClaim gone only once its pool is (a pool stuck in DELETING keeps its NodeClaim); a node MKS reports out of stock or over quota fails the launch at once, so Karpenter tries another offering.
+Behavior changes: a zone topology spread no longer needs the zones in the NodePool; `Delete` reports a NodeClaim gone only once its pool is (a pool stuck in DELETING keeps its NodeClaim); a node MKS reports out of stock or over quota, or a pool MKS reports READY with no node, fails the launch at once, so Karpenter tries another offering.
 
 ## Configuration
 
