@@ -153,7 +153,13 @@ func (c *CloudProvider) Create(ctx context.Context, nodeClaim *v1.NodeClaim) (*v
 	// The pool is dedicated to this claim: its single node is ours
 	node, err := c.waitForNewNode(ctx, pool.ID, map[string]bool{})
 	if err != nil {
-		RecordNodeProvisioning(flavor, zone, "timeout")
+		// The pool stays behind; the pool garbage collector deletes it once
+		// no NodeClaim references it.
+		if cloudprovider.IsInsufficientCapacityError(err) {
+			RecordNodeProvisioning(flavor, zone, "insufficient_capacity")
+		} else {
+			RecordNodeProvisioning(flavor, zone, "timeout")
+		}
 		return nil, fmt.Errorf("waiting for new node: %w", err)
 	}
 
@@ -685,6 +691,13 @@ func (c *CloudProvider) createPoolForClaim(ctx context.Context, poolName, flavor
 	return pool, nil
 }
 
+// waitForNewNode waits for the pool's node to have an instance, and returns
+// it as soon as it has one. Karpenter only needs the instance's provider ID
+// from Create; the node's registration, which MKS reports READY minutes after
+// the Kubernetes node is up, is Karpenter's to wait for (its registration
+// timeout). A node MKS reports out of stock or over quota fails at once, as
+// insufficient capacity, so Karpenter tries another offering instead of
+// waiting out the timeout.
 func (c *CloudProvider) waitForNewNode(ctx context.Context, poolID string, existingNodeIDs map[string]bool) (*ovhclient.Node, error) {
 	timeout := time.After(10 * time.Minute)
 	ticker := time.NewTicker(10 * time.Second)
@@ -701,19 +714,33 @@ func (c *CloudProvider) waitForNewNode(ctx context.Context, poolID string, exist
 			if err != nil {
 				continue
 			}
-
-			// Look for a READY node with InstanceID populated that wasn't in the original set
-			// This ensures we return the NEW node created for this NodeClaim, not an existing one
 			for _, node := range nodes {
-				if node.Status == "READY" && node.InstanceID != "" {
-					// Check if this is a NEW node (not in the existing set)
-					if !existingNodeIDs[node.ID] {
-						return &node, nil
-					}
+				// Only a node created for this NodeClaim, not one already there
+				if existingNodeIDs[node.ID] {
+					continue
+				}
+				if node, done, err := launchedNode(node); done {
+					return node, err
 				}
 			}
 		}
 	}
+}
+
+// launchedNode reads one poll of a new node: the node once it has an
+// instance, an error once MKS reports it can't get one, or not done yet.
+func launchedNode(node ovhclient.Node) (*ovhclient.Node, bool, error) {
+	switch node.Status {
+	case "FLAVOR_OUT_OF_STOCK_ERROR", "USER_QUOTA_ERROR":
+		return nil, true, cloudprovider.NewInsufficientCapacityError(fmt.Errorf("node %s of flavor %s: %s", node.ID, node.Flavor, node.Status))
+	case "ERROR", "USER_ERROR":
+		return nil, true, fmt.Errorf("node %s of flavor %s: %s", node.ID, node.Flavor, node.Status)
+	case "INSTALLING", "READY":
+		if node.InstanceID != "" {
+			return &node, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 func (c *CloudProvider) getInstanceType(name string) (*cloudprovider.InstanceType, error) {
