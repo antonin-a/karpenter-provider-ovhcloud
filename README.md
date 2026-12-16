@@ -55,10 +55,11 @@ This provider uses the MKS Node Pool APIs and is designed exclusively for OVHclo
 | Automatic node provisioning via MKS Node Pools | ✅ |
 | Cost-aware instance selection | ✅ |
 | All OVHcloud instance types (B, C, R, T series) | ✅ |
-| GPU instance support (T series) | ✅ |
-| Monthly billing option (gen2 instances only) | ✅ |
+| GPU instance support | ⚠️ Opt-in (`OVH_ENABLE_GPU_FLAVORS`): GPU pools take longer to create than Karpenter's launch and registration timeouts |
+| Monthly billing | ❌ Refused: Karpenter can remove a node at any time, a monthly node is billed for the month |
 | Anti-affinity placement | ✅ |
-| Auto-detection of region and cluster ID | ✅ |
+| Zone topology spread without listing zones in the NodePool | ✅ |
+| Auto-detection of region and cluster ID | ✅ Standard plan; set `kubeId` on the Free plan |
 | Spot instances | ❌ Not available on OVHcloud |
 
 ## Prerequisites
@@ -142,12 +143,11 @@ metadata:
   name: default
 spec:
   serviceName: "your-project-id"       # OVHcloud Public Cloud project ID
-  kubeId: "your-cluster-id"            # Optional: auto-detected
+  kubeId: "your-cluster-id"            # Optional on Standard (auto-detected); required on Free
   region: "EU-WEST-PAR"                # Optional: auto-detected
   credentialsSecretRef:
     name: ovh-credentials
     namespace: karpenter
-  monthlyBilled: false                 # Hourly billing (gen2 instances only: b2, c2, d2, r2)
   antiAffinity: false                  # Spread across hypervisors
 ```
 
@@ -240,7 +240,7 @@ Karpenter supports all OVHcloud instance types available in MKS:
 | Max 100 node pools | MKS limit per cluster |
 | Pool-based scaling | Individual node deletion not supported; Karpenter scales pools |
 | Async pool creation | Node creation has ~2 min latency |
-| Monthly billing | Only available on gen2 instances (b2, c2, d2, r2) |
+| Monthly billing | Refused in OVHNodeClass validation: a node Karpenter removes after an hour would be billed for the month |
 | Savings Plans | Must be managed manually via OVHcloud Console; Karpenter is not Savings Plan-aware |
 
 ## Troubleshooting

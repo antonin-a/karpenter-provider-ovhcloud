@@ -163,7 +163,8 @@ spec:
   # OVHcloud Public Cloud project ID (required)
   serviceName: "abc123def456..."
 
-  # MKS cluster ID (optional - auto-detected from cluster)
+  # MKS cluster ID (auto-detected on the Standard plan; required on the
+  # Free plan, whose nodes don't carry the cluster-name annotation)
   kubeId: "cluster-xyz..."
 
   # OVHcloud region (optional - auto-detected from cluster)
@@ -175,17 +176,11 @@ spec:
     name: ovh-credentials
     namespace: karpenter
 
-  # Monthly billing (optional, default: false)
-  # Only available on gen2 instances (b2, c2, d2, r2). Gen3+ instances are
-  # hourly-billed and discounted through Savings Plans instead; the MKS API
-  # rejects monthly billing for them. The provider therefore applies
-  # monthlyBilled ONLY when the selected flavor is gen2, and silently bills
-  # gen3+ nodes hourly (a log line records the downgrade). Mixing gen2 and
-  # gen3 flavors in one NodePool with monthlyBilled: true is supported: each
-  # node gets the billing mode its generation allows.
-  # Note: monthly billing rarely makes sense for Karpenter-managed nodes,
-  # which are created and consolidated dynamically; prefer hourly + Savings
-  # Plans unless your NodePool holds long-lived, stable capacity.
+  # Monthly billing is not supported: leave monthlyBilled unset or false.
+  # Karpenter replaces and consolidates nodes at any time, while a monthly
+  # node is billed for the whole month from the day it starts. A NodeClass
+  # with monthlyBilled: true is not Ready, and launches nothing. Gen3+
+  # flavors are discounted through Savings Plans instead.
   monthlyBilled: false
 
   # Anti-affinity between nodes in the same pool (optional, default: false)
@@ -232,10 +227,12 @@ spec:
           operator: In
           values: ["on-demand"]
 
-        # Specific zones (optional)
+        # Specific zones (optional). Instance types already require the
+        # zones of the region: a zone topology spread works without this.
+        # 3-AZ regions: <region>-a/-b/-c; regions without zones: "nova".
         - key: topology.kubernetes.io/zone
           operator: In
-          values: ["gra7-a", "gra7-b", "gra7-c"]
+          values: ["eu-west-par-a", "eu-west-par-b"]
 
       # Taints applied to nodes (optional)
       taints:
@@ -299,10 +296,9 @@ spec:
 
 | Generation | Instances | Cost Option | How to Enable |
 |------------|-----------|-------------|---------------|
-| Gen2 | b2, c2, d2, r2 | **Monthly Billing** (~50% savings) | Set `monthlyBilled: true` in OVHNodeClass |
 | Gen3 | b3, c3, r3 | **Savings Plans** (up to 50% savings) | Purchase via [OVHcloud Console](https://www.ovhcloud.com/en/public-cloud/savings-plan/) |
 
-> **Important**: Monthly billing and Savings Plans are mutually exclusive options for different instance generations.
+> **Monthly billing** (gen2) is not supported with Karpenter: a node consolidated after an hour would be billed for the whole month. Keep long-lived monthly capacity in a regular MKS node pool.
 
 #### Savings-Plans-aware provisioning (roadmap)
 
@@ -335,7 +331,7 @@ GET /services/*/savingsPlans/subscribed/*/periods
 
 #### General Purpose (b series)
 
-**Generation 2** (monthly billing available):
+**Generation 2**:
 | Flavor | vCPUs | RAM |
 |--------|-------|-----|
 | b2-7 | 2 | 7 GiB |
@@ -358,7 +354,7 @@ GET /services/*/savingsPlans/subscribed/*/periods
 
 #### Compute Optimized (c series)
 
-**Generation 2** (monthly billing available):
+**Generation 2**:
 | Flavor | vCPUs | RAM |
 |--------|-------|-----|
 | c2-7 | 2 | 7 GiB |
@@ -381,7 +377,7 @@ GET /services/*/savingsPlans/subscribed/*/periods
 
 #### Memory Optimized (r series)
 
-**Generation 2** (monthly billing available):
+**Generation 2**:
 | Flavor | vCPUs | RAM |
 |--------|-------|-----|
 | r2-15 | 2 | 15 GiB |
@@ -401,7 +397,7 @@ GET /services/*/savingsPlans/subscribed/*/periods
 | r3-512 | 64 | 512 GiB |
 | r3-1024 | 128 | 1024 GiB |
 
-#### Discovery (d series) - Monthly billing available
+#### Discovery (d series)
 
 Entry-level instances for testing and development:
 | Flavor | vCPUs | RAM |
@@ -838,14 +834,11 @@ requirements:
 
 ### OVHcloud Node Pool Naming Convention
 
-Karpenter uses shared pools named: `karpenter-{flavor}-{zone}`
+Each NodeClaim gets its own single-node MKS pool, named after it: `karpenter-{nodeclaim-name}` (for example `karpenter-default-x7k2p`). Karpenter deletes the pool when it removes the node. Every Karpenter node counts toward the MKS limit of 100 pools per cluster.
 
-Example: `karpenter-b3-32-eu-west-par-a`
+### System pods on Karpenter nodes
 
-This approach allows:
-- Reusing existing pools
-- Respecting the 100 pools per cluster limit
-- Optimizing costs
+Pods without a node selector, CoreDNS and MKS agents included, can land on Karpenter nodes. When Karpenter removes such a node, those pods move; if the base node pool has no room for them, Karpenter launches a node for them. Size the base pool for the cluster's system pods, or taint the Karpenter NodePool so only workloads that tolerate it run there.
 
 ---
 
@@ -855,7 +848,7 @@ This approach allows:
 
 2. **Use consolidation**: Enable `consolidationPolicy: WhenEmptyOrUnderutilized` to optimize costs
 
-3. **Multi-zone**: Specify multiple zones for high availability
+3. **Multi-zone**: Use a zone topology spread on the workload; the NodePool doesn't need to list the zones
 
 4. **Disruption budgets**: Configure maintenance windows to avoid disruptions in production
 
