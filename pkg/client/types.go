@@ -24,21 +24,23 @@ import (
 
 // NodePool represents an OVH MKS Node Pool
 type NodePool struct {
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	FlavorName       string            `json:"flavor"`
-	DesiredNodes     int               `json:"desiredNodes"`
-	CurrentNodes     int               `json:"currentNodes"`
-	MinNodes         int               `json:"minNodes"`
-	MaxNodes         int               `json:"maxNodes"`
-	Autoscale        bool              `json:"autoscale"`
-	MonthlyBilled    bool              `json:"monthlyBilled"`
-	AntiAffinity     bool              `json:"antiAffinity"`
-	Status           string            `json:"status"`
-	AvailabilityZone string            `json:"availabilityZone,omitempty"`
-	Template         *NodePoolTemplate `json:"template,omitempty"`
-	CreatedAt        string            `json:"createdAt"`
-	UpdatedAt        string            `json:"updatedAt"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	FlavorName    string `json:"flavor"`
+	DesiredNodes  int    `json:"desiredNodes"`
+	CurrentNodes  int    `json:"currentNodes"`
+	MinNodes      int    `json:"minNodes"`
+	MaxNodes      int    `json:"maxNodes"`
+	Autoscale     bool   `json:"autoscale"`
+	MonthlyBilled bool   `json:"monthlyBilled"`
+	AntiAffinity  bool   `json:"antiAffinity"`
+	Status        string `json:"status"`
+	// AvailabilityZones is the zone a single-zone pool lives in, as MKS returns it (a list, one entry for a pool in
+	// a 3-AZ region, empty in a region without availability zones)
+	AvailabilityZones []string          `json:"availabilityZones,omitempty"`
+	Template          *NodePoolTemplate `json:"template,omitempty"`
+	CreatedAt         string            `json:"createdAt"`
+	UpdatedAt         string            `json:"updatedAt"`
 }
 
 // NodePoolTemplate defines the template for nodes in a pool

@@ -151,3 +151,52 @@ func TestALaunchInASingleZoneRegionIsInTheZoneItsNodeReports(t *testing.T) {
 		t.Errorf("the pool labels its node zone %q, want %q", got, singleZoneNodeZone)
 	}
 }
+
+func TestListLabelsEachNodeWithItsPoolsZone(t *testing.T) {
+	// MKS returns a pool's zone as a list, availabilityZones. Reading a field it doesn't return labelled every node
+	// of a 3-AZ cluster with the region's first zone, at the cost of one pool GET per node.
+	c, fake := newFixtureIn(t, "EU-WEST-PAR",
+		ovhclient.NodePool{ID: "p1", Name: PoolNamePrefix + "a", Status: "READY", AvailabilityZones: []string{"eu-west-par-a"}},
+		ovhclient.NodePool{ID: "p2", Name: PoolNamePrefix + "b", Status: "READY", AvailabilityZones: []string{"eu-west-par-b"}},
+	)
+	fake.region = threeAZRegion
+	if _, err := c.ovhClient.LoadZones(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fake.nodes["p1"] = []ovhclient.Node{{ID: "n1", Name: "a", InstanceID: "i-1", Status: "READY"}}
+	fake.nodes["p2"] = []ovhclient.Node{{ID: "n2", Name: "b", InstanceID: "i-2", Status: "READY"}}
+
+	ncs, err := c.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]string{}
+	for _, nc := range ncs {
+		got[nc.Status.ProviderID] = nc.Labels[corev1.LabelTopologyZone]
+	}
+	if got[ProviderPrefix+"i-1"] != "eu-west-par-a" || got[ProviderPrefix+"i-2"] != "eu-west-par-b" {
+		t.Fatalf("zones by node = %v, want i-1 in eu-west-par-a and i-2 in eu-west-par-b", got)
+	}
+	if fake.poolGets != 0 {
+		t.Errorf("List read %d pools one by one, want none: the pool list has their zones", fake.poolGets)
+	}
+}
+
+func TestListLabelsANodeInASingleZoneRegionWithTheZoneItReports(t *testing.T) {
+	c, fake := newFixture(t, ovhclient.NodePool{ID: "p1", Name: PoolNamePrefix + "a", Status: "READY"})
+	fake.region = singleZoneRegion
+	if _, err := c.ovhClient.LoadZones(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fake.nodes["p1"] = []ovhclient.Node{{ID: "n1", Name: "a", InstanceID: "i-1", Status: "READY"}}
+
+	ncs, err := c.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(ncs) != 1 || ncs[0].Labels[corev1.LabelTopologyZone] != singleZoneNodeZone {
+		t.Fatalf("List = %v, want one NodeClaim in zone %q", ncs, singleZoneNodeZone)
+	}
+}

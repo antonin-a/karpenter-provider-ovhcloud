@@ -53,8 +53,6 @@ type CloudProvider struct {
 
 	// Mutex for pool operations
 	mu sync.RWMutex
-	// Cache of pool names to pool IDs
-	poolCache map[string]string
 
 	// Lazily-built map of OpenStack flavor UUID -> friendly flavor name.
 	// Some MKS versions report a node's flavor as its OpenStack UUID instead
@@ -96,7 +94,6 @@ func NewCloudProvider(ctx context.Context, kubeClient client.Client, ovhClient *
 		ovhClient:     ovhClient,
 		pricingClient: ovhclient.NewPricingClient("FR"), // Default to FR subsidiary
 		instanceTypes: instanceTypes,
-		poolCache:     make(map[string]string),
 	}
 }
 
@@ -107,7 +104,6 @@ func NewCloudProviderWithPricing(ctx context.Context, kubeClient client.Client, 
 		ovhClient:     ovhClient,
 		pricingClient: pricingClient,
 		instanceTypes: instanceTypes,
-		poolCache:     make(map[string]string),
 	}
 }
 
@@ -347,7 +343,7 @@ func (c *CloudProvider) Get(ctx context.Context, providerID string) (*v1.NodeCla
 
 		for _, node := range nodes {
 			if node.InstanceID == instanceID {
-				return c.nodeToNodeClaim(&node, pool.ID)
+				return c.nodeToNodeClaim(&node, &pool)
 			}
 		}
 	}
@@ -381,7 +377,7 @@ func (c *CloudProvider) List(ctx context.Context) ([]*v1.NodeClaim, error) {
 		}
 
 		for _, node := range nodes {
-			nc, err := c.nodeToNodeClaim(&node, pool.ID)
+			nc, err := c.nodeToNodeClaim(&node, &pool)
 			if err != nil {
 				continue
 			}
@@ -731,23 +727,16 @@ func (c *CloudProvider) getAllocatableForFlavor(instanceType *cloudprovider.Inst
 	return instanceType.Allocatable()
 }
 
-func (c *CloudProvider) nodeToNodeClaim(node *ovhclient.Node, poolID string) (*v1.NodeClaim, error) {
-	// Extract zone from pool name: karpenter-{flavor}-{zone}
-	// e.g., karpenter-b3-8-eu-west-par-a -> eu-west-par-a
-	zone := c.extractZoneFromPoolName(poolID)
-	if zone == "" {
-		zone = c.defaultZone()
-	}
-
+func (c *CloudProvider) nodeToNodeClaim(node *ovhclient.Node, pool *ovhclient.NodePool) (*v1.NodeClaim, error) {
 	return &v1.NodeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: node.Name,
 			Annotations: map[string]string{
-				v1alpha1.AnnotationOVHPoolID:   poolID,
+				v1alpha1.AnnotationOVHPoolID:   pool.ID,
 				v1alpha1.AnnotationOVHNodeID:   node.ID,
 				v1alpha1.AnnotationOVHNodeName: node.Name,
 			},
-			Labels: wellKnownLabelsFor(c.resolveFlavorName(context.Background(), node.Flavor), zone),
+			Labels: wellKnownLabelsFor(c.resolveFlavorName(context.Background(), node.Flavor), c.poolZone(pool)),
 		},
 		Status: v1.NodeClaimStatus{
 			NodeName:   node.Name,
@@ -756,31 +745,14 @@ func (c *CloudProvider) nodeToNodeClaim(node *ovhclient.Node, poolID string) (*v
 	}, nil
 }
 
-// extractZoneFromPoolName extracts the zone from a pool name or ID
-// Pool names follow: karpenter-{flavor}-{zone}
-func (c *CloudProvider) extractZoneFromPoolName(poolID string) string {
-	// First, try to get the pool to get its actual zone
-	ctx := context.Background()
-	pool, err := c.ovhClient.GetNodePool(ctx, poolID)
-	if err == nil && pool.AvailabilityZone != "" {
-		return pool.AvailabilityZone
+// poolZone is the zone a pool's node reports: the pool's own availability zone
+// in a 3-AZ region, the region's default zone otherwise. It reads the pool the
+// caller already listed, so List and Get cost no extra API call per node.
+func (c *CloudProvider) poolZone(pool *ovhclient.NodePool) string {
+	if len(pool.AvailabilityZones) > 0 && pool.AvailabilityZones[0] != "" {
+		return pool.AvailabilityZones[0]
 	}
-
-	// Fallback: try to find pool in cache and extract zone from name
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	for name, id := range c.poolCache {
-		if id == poolID {
-			// Extract zone from name: karpenter-{flavor}-{zone}
-			// Zone format is region-letter (e.g., eu-west-par-a)
-			parts := strings.Split(name, "-")
-			if len(parts) >= 4 {
-				// Reconstruct zone from last 4 parts (e.g., eu-west-par-a)
-				return strings.Join(parts[len(parts)-4:], "-")
-			}
-		}
-	}
-	return ""
+	return c.defaultZone()
 }
 
 // ConstructInstanceTypes builds instance types from OVH flavors (uses estimated pricing)

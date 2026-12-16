@@ -56,6 +56,8 @@ type fakeMKS struct {
 	regionAnswer int
 	flavors      []ovhclient.KubeFlavorCapability
 	creates      []ovhclient.CreateNodePoolRequest
+	// poolGets counts the reads of a single pool.
+	poolGets int
 }
 
 func (f *fakeMKS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +128,7 @@ func (f *fakeMKS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case http.MethodGet:
+			f.poolGets++
 			if f.getFails {
 				w.WriteHeader(http.StatusBadRequest)
 				fmt.Fprint(w, `{"message":"the API is having a moment"}`)
