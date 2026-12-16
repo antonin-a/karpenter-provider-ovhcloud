@@ -22,12 +22,14 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/awslabs/operatorpkg/status"
+	"github.com/ovh/go-ovh/ovh"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -313,9 +315,13 @@ func (c *CloudProvider) findPoolByName(ctx context.Context, name string) (*ovhcl
 	return nil, nil
 }
 
-// isNotFoundErr reports whether an OVH API error is a 404
+// isNotFoundErr reports whether err is the OVHcloud API answering 404. It
+// reads the HTTP code: matching "404" or "not found" in the message also took
+// other errors for a resource that's gone, and that decides whether Get, List
+// and Delete report a NodeClaim gone.
 func isNotFoundErr(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "404") || strings.Contains(strings.ToLower(err.Error()), "not found"))
+	var apiErr *ovh.APIError
+	return stderrors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound
 }
 
 // Get retrieves a NodeClaim by provider ID
