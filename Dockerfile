@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.23-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 # Allow Go to download newer toolchain if required by dependencies
 ENV GOTOOLCHAIN=auto
